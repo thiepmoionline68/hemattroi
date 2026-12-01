@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hệ Mặt Trời 3D</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,Segoe UI,sans-serif;color:#e8eef8}
+  canvas{display:block}
+  #labels{position:fixed;inset:0;pointer-events:none;overflow:hidden}
+  .lbl{position:absolute;font-size:12px;color:#cfe3ff;text-shadow:0 0 4px #000,0 0 8px #000;pointer-events:auto;cursor:pointer;white-space:nowrap;padding:2px 6px}
+  .lbl:hover{color:#fff}
+  .lbl.on{color:#ffd27a}
+  .panel{position:fixed;background:#05091acc;backdrop-filter:blur(6px);border:1px solid #ffffff22;border-radius:10px;padding:10px 12px}
+  #nav{top:12px;left:12px;display:flex;flex-direction:column;gap:3px;max-height:calc(100% - 40px);overflow:auto}
+  #nav button{background:none;border:0;color:#cfe3ff;text-align:left;padding:4px 8px;border-radius:6px;cursor:pointer;font-size:13px}
+  #nav button:hover{background:#ffffff18}
+  #nav button.on{background:#3b82f633;color:#fff}
+  #nav hr{border:0;border-top:1px solid #ffffff22;width:100%;margin:4px 0}
+  #nav label{font-size:12px;display:block;padding:2px 8px;cursor:pointer}
+  #info{right:12px;bottom:12px;width:300px;max-width:calc(100% - 48px);font-size:13px;line-height:1.5}
+  #info h2{margin:0 0 4px;font-size:18px;color:#ffd27a}
+  #info ul{margin:6px 0 0;padding-left:18px;color:#a9bde0}
+  #time{top:12px;right:12px;width:230px;font-size:12px}
+  #time input{width:100%}
+  #time button{background:#3b82f6;border:0;color:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;margin-top:4px}
+  #hint{position:fixed;left:50%;bottom:10px;transform:translateX(-50%);font-size:12px;color:#8aa0c8;pointer-events:none;text-align:center}
+  #load{position:fixed;inset:0;display:grid;place-items:center;background:#000;font-size:16px;color:#8aa0c8;transition:opacity .8s}
+  @media (max-width:700px){#time{display:none}#info{width:auto;left:12px}}
+</style>
+</head>
+<body>
+<div id="load">Đang tạo hệ Mặt Trời…</div>
+<div id="labels"></div>
+
+<div id="nav" class="panel"></div>
+
+<div id="time" class="panel">
+  Tốc độ: <b id="spd"></b><br>
+  <input type="range" id="speed" min="-1" max="4" step="0.05" value="1">
+  <button id="pause">⏸ Tạm dừng</button>
+  <div style="margin-top:6px;color:#8aa0c8">Thời gian mô phỏng: <span id="clock">0</span></div>
+</div>
+
+<div id="info" class="panel"></div>
+<div id="hint">Kéo: xoay · Cuộn: zoom · Click hành tinh để bay tới · Kích thước &amp; khoảng cách không theo tỉ lệ thực</div>
+
+<script type="importmap">
+{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+/* ---------- Renderer / scene ---------- */
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, innerWidth/innerHeight, 0.05, 4000);
+camera.position.set(0, 90, 150);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.maxDistance = 600;
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.9, 0.7, 1.0);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+scene.add(new THREE.AmbientLight(0x223355, 0.35));
+const sunLight = new THREE.PointLight(0xfff2dd, 3.5, 0, 0); // decay 0: sáng đều khắp hệ
+scene.add(sunLight);
+
+/* ---------- Texture tạo bằng code (nhiễu giá trị, lặp được theo kinh độ) ---------- */
+let SEED = 1;
+const hash = (x, y) => { const h = Math.sin(x*127.1 + y*311.7 + SEED*74.7) * 43758.5453; return h - Math.floor(h); };
+function vnoise(x, y, px) {
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+  const sx = xf*xf*(3-2*xf), sy = yf*yf*(3-2*yf);
+  const x0 = ((xi % px) + px) % px, x1 = (x0 + 1) % px;
+  const a = hash(x0, yi), b = hash(x1, yi), c = hash(x0, yi+1), d = hash(x1, yi+1);
+  return a + (b-a)*sx + (c-a)*sy + (a-b-c+d)*sx*sy;
+}
+function fbm(u, v, base, oct = 5) {
+  let s = 0, a = 0.5, n = 0;
+  for (let o = 0; o < oct; o++) { const px = base * 2**o; s += a * vnoise(u*px, v*px/2, px); n += a; a *= 0.5; }
+  return s / n;
+}
+const ramp = (stops, t) => {
+  t = Math.min(1, Math.max(0, t));
+  for (let i = 1; i < stops.length; i++) if (t <= stops[i][0]) {
+    const [t0, c0] = stops[i-1], [t1, c1] = stops[i], k = (t - t0) / (t1 - t0 || 1);
+    return [c0[0]+(c1[0]-c0[0])*k, c0[1]+(c1[1]-c0[1])*k, c0[2]+(c1[2]-c0[2])*k];
+  }
+  return stops[stops.length-1][1];
+};
+function makeTex(fn, w = 640, h = 320) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d'), img = g.createImageData(w, h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const [r, gg, b] = fn(x / w, y / h), i = (y*w + x) * 4;
+    img.data[i] = r; img.data[i+1] = gg; img.data[i+2] = b; img.data[i+3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  return t;
+}
+const C = (r, g, b) => [r, g, b];
+
+const rocky = (seed, stops, base = 4, polar) => { SEED = seed; return makeTex((u, v) => {
+  let t = fbm(u, v, base, 6);
+  const col = ramp(stops, t);
+  if (polar) { const p = Math.min(v, 1-v); if (p < polar*(0.7+0.6*fbm(u,v,10,3))) return [240,244,250]; }
+  return col;
+}); };
+const gas = (seed, stops, bands, turb, extra) => { SEED = seed; return makeTex((u, v) => {
+  const t = fbm(u, v, 5, 5);
+  const b = Math.sin((v + (t-0.5)*turb) * Math.PI * bands) * 0.5 + 0.5;
+  const k = b*0.75 + fbm(u*2, v*2, 8, 3)*0.25;
+  let col = ramp(stops, k);
+  if (extra) col = extra(u, v, col);
+  return col;
+}); };
+
+/* ---------- Nền Ngân Hà ---------- */
+(function milkyWay() {
+  const W = 2048, H = 1024, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  g.fillStyle = '#01010a'; g.fillRect(0, 0, W, H);
+  const rnd = Math.random, gauss = () => (rnd()+rnd()+rnd()+rnd()-2) / 2;
+  g.globalCompositeOperation = 'lighter';
+  const blob = (x, y, r, col, a) => {
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, `rgba(${col},${a})`); gr.addColorStop(1, `rgba(${col},0)`);
+    g.fillStyle = gr; g.fillRect(x-r, y-r, r*2, r*2);
+  };
+  for (let i = 0; i < 900; i++) { // dải sáng
+    const x = rnd()*W, y = H/2 + gauss()*H*0.09 + Math.sin(x/W*Math.PI*4)*20;
+    blob(x, y, 40 + rnd()*90, rnd() < 0.6 ? '150,160,220' : '230,190,150', 0.035);
+  }
+  for (let i = 0; i < 250; i++) { // lõi sáng
+    const x = W*0.5 + gauss()*W*0.18, y = H/2 + gauss()*H*0.04;
+    blob(x, y, 30 + rnd()*60, '255,225,180', 0.05);
+  }
+  for (let i = 0; i < 30000; i++) { // sao
+    const near = rnd() < 0.55, y = near ? H/2 + gauss()*H*0.16 : rnd()*H, x = rnd()*W;
+    const a = 0.2 + rnd()*0.8; g.fillStyle = `rgba(255,${230+rnd()*25|0},${210+rnd()*45|0},${a})`;
+    g.fillRect(x, y, rnd() < 0.05 ? 2 : 1, rnd() < 0.05 ? 2 : 1);
+  }
+  g.globalCompositeOperation = 'source-over';
+  for (let i = 0; i < 160; i++) { // dải bụi tối
+    const x = rnd()*W, y = H/2 + gauss()*H*0.05;
+    blob(x, y, 20 + rnd()*50, '0,0,6', 0.22);
+  }
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(2500, 64, 32),
+    new THREE.MeshBasicMaterial({map: tex, side: THREE.BackSide, depthWrite: false}));
+  sky.rotation.set(0.9, 0.3, 0.2);
+  scene.add(sky);
+})();
+
+/* ---------- Mặt Trời ---------- */
+const textureBase = 'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/textures/planets/';
+const loader = new THREE.TextureLoader();
+const img = f => { const t = loader.load(textureBase + f); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t; };
+
+const bodies = [];      // mọi thiên thể có thể chọn
+const orbiting = [];    // hành tinh quay quanh Mặt Trời
+const SUN_R = 6;
+
+const sunTex = (SEED = 9, makeTex((u, v) => {
+  const t = fbm(u, v, 6, 6), s = fbm(u*3, v*3, 10, 4);
+  return ramp([[0, C(200,60,0)], [0.4, C(255,140,20)], [0.7, C(255,200,70)], [1, C(255,250,200)]], t*0.8 + s*0.4);
+}, 512, 256));
+const sunMat = new THREE.MeshBasicMaterial({map: sunTex});
+sunMat.color.setScalar(1.6); // > 1 để Bloom làm quầng sáng
+const sun = new THREE.Mesh(new THREE.SphereGeometry(SUN_R, 64, 64), sunMat);
+scene.add(sun);
+(function glow() {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(128,128,0,128,128,128);
+  gr.addColorStop(0, 'rgba(255,220,140,0.9)'); gr.addColorStop(0.25, 'rgba(255,160,50,0.35)'); gr.addColorStop(1, 'rgba(255,100,0,0)');
+  g.fillStyle = gr; g.fillRect(0,0,256,256);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({map: new THREE.CanvasTexture(c), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true}));
+  s.scale.setScalar(SUN_R * 5); sun.add(s);
+})();
+
+/* ---------- Khí quyển (viền sáng) ---------- */
+const atmo = (r, color, power = 3) => new THREE.Mesh(new THREE.SphereGeometry(r, 48, 48), new THREE.ShaderMaterial({
+  transparent: true, side: THREE.BackSide, blending: THREE.AdditiveBlending, depthWrite: false,
+  uniforms: {c: {value: new THREE.Color(color)}, p: {value: power}},
+  vertexShader: 'varying vec3 n;void main(){n=normalize(normalMatrix*normal);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: 'varying vec3 n;uniform vec3 c;uniform float p;void main(){float i=pow(max(0.,0.72-dot(n,vec3(0,0,1.))),p);gl_FragColor=vec4(c*i*1.6,i);}'
+}));
+
+/* ---------- Hành tinh ---------- */
+const std = (map, extra = {}) => new THREE.MeshStandardMaterial({map, roughness: 0.95, metalness: 0, ...extra});
+const D = {
+  mercury: {name:'Sao Thủy', r:0.4, dist:11, period:88, spin:0.05, tilt:0, mat: () => { const t = rocky(2, [[0,C(70,66,62)],[0.5,C(140,134,126)],[1,C(190,184,176)]], 6); return std(t,{bumpMap:t,bumpScale:2}); },
+    facts:['Đường kính: 4.879 km','Cách Mặt Trời: 0,39 AU (58 triệu km)','Một năm: 88 ngày Trái Đất','Nhiệt độ: −180 °C đến 430 °C'], desc:'Hành tinh nhỏ nhất và gần Mặt Trời nhất. Không có khí quyển đáng kể nên bề mặt đầy hố va chạm như Mặt Trăng.'},
+  venus: {name:'Sao Kim', r:0.95, dist:15, period:225, spin:-0.02, tilt:177, atm:[0xffd9a0], mat: () => std(rocky(3, [[0,C(170,120,60)],[0.5,C(225,185,120)],[1,C(250,230,180)]], 3)),
+    facts:['Đường kính: 12.104 km','Cách Mặt Trời: 0,72 AU','Một năm: 225 ngày','Nhiệt độ bề mặt: ~465 °C','Quay ngược chiều các hành tinh khác'], desc:'Bị bao phủ bởi mây axit sunfuric dày đặc, hiệu ứng nhà kính khiến nó nóng hơn cả Sao Thủy.'},
+  earth: {name:'Trái Đất', r:1, dist:21, period:365.25, spin:0.35, tilt:23.4, mat: () => new THREE.MeshPhongMaterial({
+      color:0x3a6ea5, map:img('earth_atmos_2048.jpg'), specularMap:img('earth_specular_2048.jpg'), normalMap:img('earth_normal_2048.jpg'),
+      specular:new THREE.Color(0x444444), shininess:18, emissiveMap:img('earth_lights_2048.png'), emissive:new THREE.Color(0xffcc77), emissiveIntensity:0}),
+    facts:['Đường kính: 12.742 km','Cách Mặt Trời: 1 AU (149,6 triệu km)','Một năm: 365,25 ngày','Nhiệt độ trung bình: ~15 °C','Có 1 vệ tinh: Mặt Trăng'], desc:'Ngôi nhà của chúng ta, hành tinh duy nhất được biết là có sự sống và nước lỏng trên bề mặt.'},
+  mars: {name:'Sao Hỏa', r:0.55, dist:28, period:687, spin:0.34, tilt:25, atm:[0xff9966, 4], mat: () => { const t = rocky(5, [[0,C(80,35,20)],[0.45,C(165,80,45)],[0.8,C(205,125,75)],[1,C(225,170,120)]], 5, 0.06); return std(t,{bumpMap:t,bumpScale:3}); },
+    facts:['Đường kính: 6.779 km','Cách Mặt Trời: 1,52 AU','Một năm: 687 ngày','Nhiệt độ: ~−63 °C','Có núi lửa Olympus Mons cao ~22 km'], desc:'Hành tinh đỏ với mũ băng ở hai cực, hẻm vực khổng lồ và dấu vết của những dòng sông cổ.'},
+  jupiter: {name:'Sao Mộc', r:3, dist:52, period:4333, spin:0.8, tilt:3, mat: () => std(gas(6, [[0,C(110,80,55)],[0.3,C(170,125,85)],[0.55,C(225,200,165)],[0.8,C(190,140,95)],[1,C(240,225,200)]], 9, 0.25,
+      (u, v, col) => { const d = ((u-0.3)/0.07)**2 + ((v-0.63)/0.035)**2; if (d < 1) { const k = 1 - d; return [col[0]+(190-col[0])*k, col[1]+(70-col[1])*k, col[2]+(40-col[2])*k]; } return col; }), {roughness:1}),
+    facts:['Đường kính: 139.820 km','Cách Mặt Trời: 5,2 AU','Một năm: 11,9 năm Trái Đất','Hơn 90 vệ tinh','Vết Đỏ Lớn: cơn bão rộng hơn Trái Đất'], desc:'Hành tinh lớn nhất, nặng gấp hơn 2 lần tổng khối lượng mọi hành tinh khác cộng lại.'},
+  saturn: {name:'Sao Thổ', r:2.6, dist:72, period:10759, spin:0.75, tilt:26.7, rings:true, focus:22, mat: () => std(gas(7, [[0,C(150,125,85)],[0.5,C(215,190,140)],[1,C(240,225,185)]], 7, 0.1), {roughness:1}),
+    facts:['Đường kính: 116.460 km','Cách Mặt Trời: 9,58 AU','Một năm: 29,5 năm Trái Đất','Hơn 140 vệ tinh (Titan lớn nhất)','Vành đai rộng ~280.000 km nhưng mỏng vài chục mét'], desc:'Nổi tiếng với hệ vành đai băng đá tuyệt đẹp. Mật độ trung bình thấp hơn cả nước.'},
+  uranus: {name:'Sao Thiên Vương', r:1.7, dist:90, period:30687, spin:-0.5, tilt:97.8, atm:[0x9fe8ee], mat: () => std(gas(8, [[0,C(130,200,210)],[0.5,C(160,225,232)],[1,C(190,238,240)]], 5, 0.05), {roughness:1}),
+    facts:['Đường kính: 50.724 km','Cách Mặt Trời: 19,2 AU','Một năm: 84 năm Trái Đất','Trục nghiêng ~98°: quay như quả bóng lăn','Nhiệt độ: ~−224 °C'], desc:'Hành tinh băng khổng lồ màu xanh lơ do khí metan, quay nằm nghiêng trên quỹ đạo.'},
+  neptune: {name:'Sao Hải Vương', r:1.65, dist:105, period:60190, spin:0.55, tilt:28.3, atm:[0x4a7bff], mat: () => std(gas(10, [[0,C(25,45,140)],[0.5,C(50,90,215)],[1,C(110,150,240)]], 8, 0.2,
+      (u, v, col) => { const d = ((u-0.6)/0.06)**2 + ((v-0.6)/0.03)**2; return d < 1 ? [col[0]*(0.5+0.5*d), col[1]*(0.5+0.5*d), col[2]*(0.7+0.3*d)] : col; }), {roughness:1}),
+    facts:['Đường kính: 49.244 km','Cách Mặt Trời: 30 AU','Một năm: 165 năm Trái Đất','Gió mạnh nhất: ~2.100 km/h','Nhiệt độ: ~−214 °C'], desc:'Hành tinh xa nhất, màu xanh thẫm, nơi có những cơn gió siêu thanh mạnh nhất hệ Mặt Trời.'}
+};
+
+const orbitLines = [];
+function addPlanet(key) {
+  const o = D[key];
+  const orbit = new THREE.Group(); scene.add(orbit);
+  const tilt = new THREE.Group(); tilt.rotation.z = o.tilt * Math.PI/180; orbit.add(tilt);
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(o.r, 96, 96), o.mat());
+  tilt.add(mesh);
+  const b = {key, name:o.name, r:o.r, mesh, orbit, spinMesh:[mesh], dist:o.dist, period:o.period, spin:o.spin, phase:Math.random()*Math.PI*2,
+             facts:o.facts, desc:o.desc, focus:o.focus || o.r*5};
+  if (o.atm) tilt.add(atmo(o.r*1.07, o.atm[0], o.atm[1]));
+  if (key === 'earth') {
+    const clouds = new THREE.Mesh(new THREE.SphereGeometry(o.r*1.012, 96, 96),
+      new THREE.MeshPhongMaterial({map:img('earth_clouds_1024.png'), transparent:true, opacity:0.85, depthWrite:false}));
+    tilt.add(clouds); b.clouds = clouds;
+    tilt.add(atmo(o.r*1.08, 0x4d9bff, 3));
+  }
+  if (o.rings) {
+    const inner = o.r*1.3, outer = o.r*2.4, geo = new THREE.RingGeometry(inner, outer, 128, 1), p = geo.attributes.position, uv = geo.attributes.uv, v = new THREE.Vector3();
+    for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i); uv.setXY(i, (v.length()-inner)/(outer-inner), 0.5); }
+    const c = document.createElement('canvas'); c.width = 1024; c.height = 1;
+    const g = c.getContext('2d'), img = g.createImageData(1024, 1);
+    for (let x = 0; x < 1024; x++) {
+      const t = x/1024; SEED = 4;
+      let a = 0.25 + 0.6*vnoise(t*60, 0.5, 60) ;
+      if (t < 0.08) a *= t/0.08*0.5;            // vành C mờ
+      if (t > 0.58 && t < 0.64) a = 0.03;       // khe Cassini
+      if (t > 0.9) a *= (1-t)/0.1;
+      const s = 190 + 50*vnoise(t*30, 1.5, 30);
+      img.data.set([s, s*0.92, s*0.78, a*255], x*4);
+    }
+    g.putImageData(img, 0, 0);
+    const rt = new THREE.CanvasTexture(c); rt.colorSpace = THREE.SRGBColorSpace;
+    const ring = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({map:rt, transparent:true, side:THREE.DoubleSide, roughness:1, depthWrite:false}));
+    ring.rotation.x = -Math.PI/2; tilt.add(ring);
+  }
+  // quỹ đạo
+  const pts = []; for (let i = 0; i <= 256; i++) { const a = i/256*Math.PI*2; pts.push(new THREE.Vector3(Math.cos(a)*o.dist, 0, -Math.sin(a)*o.dist)); }
+  const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({color:0x6688bb, transparent:true, opacity:0.3}));
+  scene.add(line); orbitLines.push(line);
+  bodies.push(b); orbiting.push(b);
+  return b;
+}
+for (const k of Object.keys(D)) addPlanet(k);
+const earth = bodies.find(b => b.key === 'earth');
+
+/* Mặt Trăng (khóa thủy triều: luôn quay một mặt về Trái Đất) */
+const moonPivot = new THREE.Group(); earth.orbit.add(moonPivot);
+const moonMesh = new THREE.Mesh(new THREE.SphereGeometry(0.27, 48, 48),
+  new THREE.MeshStandardMaterial({color:0xaaaaaa, map:img('moon_1024.jpg'), roughness:1}));
+moonMesh.position.x = 2.8; moonMesh.rotation.y = Math.PI; moonPivot.add(moonMesh);
+{
+  const pts = []; for (let i = 0; i <= 64; i++) { const a = i/64*Math.PI*2; pts.push(new THREE.Vector3(Math.cos(a)*2.8, 0, -Math.sin(a)*2.8)); }
+  earth.orbit.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({color:0x6688bb, transparent:true, opacity:0.35})));
+}
+const moon = {key:'moon', name:'Mặt Trăng', r:0.27, mesh:moonMesh, focus:2,
+  facts:['Đường kính: 3.474 km','Cách Trái Đất: 384.400 km','Chu kỳ quỹ đạo: 27,3 ngày','Luôn quay một mặt về phía Trái Đất','Lực hấp dẫn gây ra thủy triều'],
+  desc:'Vệ tinh tự nhiên duy nhất của Trái Đất, hình thành sau một vụ va chạm khổng lồ cách đây ~4,5 tỉ năm.'};
+bodies.splice(3, 0, moon);
+
+const sunBody = {key:'sun', name:'Mặt Trời', r:SUN_R, mesh:sun, focus:SUN_R*3.6,
+  facts:['Đường kính: 1,39 triệu km (109× Trái Đất)','Nhiệt độ bề mặt: ~5.500 °C','Lõi: ~15 triệu °C','Chiếm 99,86% khối lượng hệ Mặt Trời','Tuổi: ~4,6 tỉ năm'],
+  desc:'Ngôi sao nằm ở trung tâm, phản ứng nhiệt hạch biến hydro thành heli, cung cấp ánh sáng và năng lượng cho mọi hành tinh.'};
+bodies.unshift(sunBody);
+
+/* ---------- Vành đai tiểu hành tinh ---------- */
+const N = 3000, belt = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.1, 0),
+  new THREE.MeshStandardMaterial({color:0x8a8278, roughness:1, flatShading:true}), N);
+const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), sc = new THREE.Vector3(), ps = new THREE.Vector3();
+for (let i = 0; i < N; i++) {
+  const a = Math.random()*Math.PI*2, r = 34 + (Math.random()+Math.random())*3;
+  ps.set(Math.cos(a)*r, (Math.random()-0.5)*1.4, Math.sin(a)*r);
+  e.set(Math.random()*6, Math.random()*6, Math.random()*6); q.setFromEuler(e);
+  sc.set(1,1,1).multiplyScalar(0.4 + Math.random()**3*2.2);
+  belt.setMatrixAt(i, m4.compose(ps, q, sc));
+}
+scene.add(belt);
+
+/* ---------- Giao diện ---------- */
+const nav = document.getElementById('nav'), labelsEl = document.getElementById('labels'), infoEl = document.getElementById('info');
+nav.innerHTML = '<button data-k="overview">🌌 Tổng quan</button><hr>';
+for (const b of bodies) {
+  nav.insertAdjacentHTML('beforeend', `<button data-k="${b.key}">${b.name}</button>`);
+  const l = document.createElement('div'); l.className = 'lbl'; l.textContent = b.name; l.onclick = () => select(b);
+  labelsEl.appendChild(l); b.label = l;
+}
+nav.insertAdjacentHTML('beforeend',
+  '<hr><label><input type="checkbox" id="tOrb" checked> Quỹ đạo</label><label><input type="checkbox" id="tLbl" checked> Nhãn</label><label><input type="checkbox" id="tBloom" checked> Hiệu ứng sáng</label>');
+nav.addEventListener('click', ev => {
+  const k = ev.target.dataset && ev.target.dataset.k; if (!k) return;
+  k === 'overview' ? overview() : select(bodies.find(b => b.key === k));
+});
+document.getElementById('tOrb').onchange = ev => orbitLines.forEach(l => l.visible = ev.target.checked);
+document.getElementById('tLbl').onchange = ev => labelsEl.style.display = ev.target.checked ? '' : 'none';
+document.getElementById('tBloom').onchange = ev => bloom.enabled = ev.target.checked;
+
+let focus = sunBody, desiredDist = null, paused = false, simDays = 0, speedDays = 10;
+const speedEl = document.getElementById('speed'), spdOut = document.getElementById('spd'), clockEl = document.getElementById('clock');
+const showSpeed = () => { speedDays = 10 ** speedEl.value; spdOut.textContent = (speedDays < 10 ? speedDays.toFixed(1) : Math.round(speedDays)) + ' ngày/giây'; };
+speedEl.oninput = showSpeed; showSpeed();
+document.getElementById('pause').onclick = ev => { paused = !paused; ev.target.textContent = paused ? '▶ Tiếp tục' : '⏸ Tạm dừng'; };
+
+function showInfo(b) {
+  infoEl.innerHTML = `<h2>${b.name}</h2>${b.desc}<ul>${b.facts.map(f => `<li>${f}</li>`).join('')}</ul>`;
+  nav.querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.k === b.key));
+  bodies.forEach(x => x.label.classList.toggle('on', x === b));
+}
+function select(b) { focus = b; desiredDist = b.focus; controls.minDistance = b.r * 1.3; showInfo(b); }
+function overview() {
+  focus = null; desiredDist = null; controls.minDistance = 1;
+  const dir = camera.position.clone().sub(controls.target).normalize().setY(0.55).normalize();
+  flyTo = {pos: dir.multiplyScalar(170), tgt: new THREE.Vector3()}; showInfo({key:'overview', name:'Hệ Mặt Trời', desc:'Tám hành tinh, một vành đai tiểu hành tinh và Mặt Trời ở trung tâm. Chọn một thiên thể ở menu bên trái hoặc click trực tiếp để bay tới.', facts:['Cuộn chuột để thu phóng','Kéo để xoay góc nhìn','Dùng thanh tốc độ để tua nhanh thời gian'], label:{classList:{toggle(){}}}});
+}
+let flyTo = null;
+
+// click vào thiên thể
+const ray = new THREE.Raycaster(), mouse = new THREE.Vector2(); let down = null;
+renderer.domElement.addEventListener('pointerdown', ev => down = [ev.clientX, ev.clientY]);
+renderer.domElement.addEventListener('pointerup', ev => {
+  if (!down || Math.hypot(ev.clientX-down[0], ev.clientY-down[1]) > 4) return;
+  mouse.set(ev.clientX/innerWidth*2-1, -(ev.clientY/innerHeight)*2+1);
+  ray.setFromCamera(mouse, camera);
+  const hit = ray.intersectObjects(bodies.map(b => b.mesh), false)[0];
+  if (hit) select(bodies.find(b => b.mesh === hit.object));
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
+});
+
+/* ---------- Vòng lặp ---------- */
+const clock = new THREE.Clock(), tmp = new THREE.Vector3(), wp = new THREE.Vector3();
+function frame() {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  if (!paused) simDays += speedDays * dt;
+  const spinK = paused ? 0 : Math.min(1, Math.max(0.05, speedDays/10)); // quay quanh trục chậm lại khi tốc độ thấp
+
+  for (const b of orbiting) {
+    const a = b.phase + simDays * Math.PI*2 / b.period;
+    b.orbit.position.set(Math.cos(a)*b.dist, 0, -Math.sin(a)*b.dist);
+    b.mesh.rotation.y += b.spin * dt * spinK;
+    if (b.clouds) b.clouds.rotation.y += (b.spin*1.15) * dt * spinK;
+  }
+  moonPivot.rotation.y = simDays * Math.PI*2 / 27.3;
+  sun.rotation.y += 0.02 * dt * spinK;
+  belt.rotation.y += 0.004 * dt * (paused ? 0 : Math.min(speedDays, 200)/10);
+
+  // camera bám theo thiên thể đang chọn
+  if (flyTo) {
+    controls.target.lerp(flyTo.tgt, 0.06); camera.position.lerp(flyTo.pos, 0.06);
+    if (camera.position.distanceTo(flyTo.pos) < 0.5) flyTo = null;
+  } else if (focus) {
+    focus.mesh.getWorldPosition(wp);
+    tmp.copy(controls.target); controls.target.lerp(wp, 0.15);
+    camera.position.add(tmp.subVectors(controls.target, tmp));
+    if (desiredDist != null) {
+      const off = camera.position.clone().sub(controls.target), len = off.length();
+      const nl = len + (desiredDist - len) * 0.06;
+      camera.position.copy(controls.target).add(off.setLength(nl));
+      if (Math.abs(nl - desiredDist) < 0.02) desiredDist = null;
+    }
+  }
+  controls.update();
+  composer.render();
+
+  // nhãn
+  const showLbl = labelsEl.style.display !== 'none';
+  if (showLbl) for (const b of bodies) {
+    b.mesh.getWorldPosition(tmp);
+    const dCam = tmp.distanceTo(camera.position);
+    tmp.project(camera);
+    const vis = tmp.z < 1 && Math.abs(tmp.x) < 1.1 && Math.abs(tmp.y) < 1.1 && (b.key !== 'moon' || dCam < 12) && dCam > b.r*1.5;
+    b.label.style.display = vis ? '' : 'none';
+    if (vis) b.label.style.transform = `translate(${(tmp.x*0.5+0.5)*innerWidth}px,${(-tmp.y*0.5+0.5)*innerHeight - 18}px) translate(-50%,-100%)`;
+  }
+  const y = Math.floor(simDays/365.25), d = Math.floor(simDays % 365.25);
+  clockEl.textContent = `${y} năm ${d} ngày`;
+}
+
+select(sunBody); overview();
+renderer.setAnimationLoop(frame);
+document.getElementById('load').style.opacity = 0;
+setTimeout(() => document.getElementById('load').remove(), 900);
+</script>
+</body>
+</html>
